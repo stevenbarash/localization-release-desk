@@ -2,7 +2,14 @@
 
 A retailer corrects its return window from **14 days after delivery** to **14 days after purchase** while a Russian translation is under review. The number stays the same; the promise does not. This demo keeps the decision to publish in the CMS that owns the English policy.
 
-## Working today
+## Reviewer walkthrough
+
+1. Open the desk and enter your reviewer code to create a private synthetic case. Select **Generate Russian draft**. Compare the exact Russian draft, its reviewer note, and the English source snapshot. Reloading restores the current draft.
+2. Select **Simulate CMS edit**, then approve the original draft. The changed phrase shows **of delivery → of purchase**. The CMS rejects the stale approval, and the seed translation remains live with zero new receipts.
+3. Select **Generate fresh draft**, check that the 14-day window now starts at purchase, and turn on **Simulate lost publish response** before approving. Release activity shows the committed write and the retry returning the same receipt ID and commit time. The live text matches the approved draft and the CMS counts one receipt.
+4. **Refresh case** reloads the current CMS state and run activity. If a run cannot confirm publication, **Reconcile publication** resumes the same operation. **Start new case** requires re-entering the reviewer code and switches this browser to a fresh case.
+
+## How it works
 
 `GET /api/policy` reads the synthetic English starter policy over the Supabase Data API. It takes no case identifier, exposes no credentials, is not cached, and returns `503` rather than substitute copy when the CMS is unavailable.
 
@@ -28,14 +35,18 @@ pnpm check
 pnpm build
 pnpm test:contract
 pnpm test:workflow
+pnpm exec playwright-core install chromium --only-shell
+pnpm test:e2e
 pnpm eval:test
 ```
 
-The contract and Workflow suites start the production Next.js handler and use isolated, disposable Postgres 17 and PostgREST containers. The local gateway listens only on loopback; no cloud credentials or existing databases are used. Run the build before either suite so that `next start` serves the current application.
+The contract, Workflow, and browser suites start the production Next.js handler and use isolated, disposable Postgres 17 and PostgREST containers. The local gateway listens only on loopback; no cloud credentials or existing databases are used. Run the build before these suites so that `next start` serves the current application.
 
 The contract suite exercises real policy reads, CMS outages, isolated reviewer sessions, stale approvals, same-key replay, conflicting text, duplicate publication, eight edit/publish races, and denial of direct CMS calls by non-service clients. Russian text in these tests is fixed data, not model output.
 
 The Workflow suite uses fixed Russian copy and a controllable local Flags datafile, not hosted Gateway or Flags. It covers replay after a server restart, reviewer isolation, double approval, stale review, lost-response recovery, disabling writes and recovering a receipt after the flag provider fails, bounded transport failure, and the per-case generation cap.
+
+The Chromium suite drives the desk at desktop and mobile widths. It checks review recovery after refresh, stale rejection, a lost response with one receipt, case reset and isolation, and reconciliation. It also exercises event-stream interruption and automatic reconnection without restarting the workflow. Set `DESK_E2E_ARTIFACT_DIR` to write local screenshots.
 
 `pnpm eval:test` checks the advisory evaluation rubric using fixed translations, including a schema-valid example with the wrong timing anchor. To generate live evaluations, explicitly set `RUN_LIVE_EVAL=1`, export `GATEWAY_MODEL_ID` and arrange Gateway authentication before running `pnpm eval:live`. This makes three potentially billable calls. The report separates number, timing, and exclusion checks; bilingual naturalness and semantic sign-off remain human decisions. It records the Gateway generation ID when returned but does not estimate cost.
 
@@ -44,6 +55,6 @@ The Workflow suite uses fixed Russian copy and a controllable local Flags datafi
 1. Apply the SQL files in `supabase/migrations/` in order to a fresh disposable Supabase database. If `001_release_desk.sql` is already applied, apply only `002_draft_admission.sql`. They expect Supabase's standard `anon`, `authenticated`, and `service_role` roles.
 2. Copy `.env.example` to `.env.local`. For the starter read, set `CMS_URL` to the project's HTTPS origin and `CMS_SERVER_KEY` to its server-only secret key or legacy service-role credential. Do not use a `NEXT_PUBLIC_` variable.
 3. For live drafts, set `GATEWAY_MODEL_ID` to a schema-capable Gateway model. Use project OIDC on Vercel, or an authorized Gateway credential for live testing locally. Set the environment's `FLAGS` SDK key and create the boolean `publishing-enabled` flag. Start with it disabled. Use separate CMS projects and credentials for preview and production.
-4. Run `pnpm dev` and check `/api/policy` for revision 1 before starting a reviewer flow.
+4. Run `pnpm dev` and open `/` for the reviewer walkthrough. To verify the starter CMS connection without creating a case, check `/api/policy` for revision 1.
 
-**Hosted evidence:** a protected Vercel Preview returned HTTP 200 and English revision 1 over the Supabase Data API. That evidence predates the Workflow milestone. The reviewer screen and hosted end-to-end verification are still pending; no live model, latency, cost, or translation-quality result is claimed.
+**Hosted evidence:** a protected Vercel Preview returned HTTP 200 and English revision 1 over the Supabase Data API. That evidence predates the Workflow and reviewer screen milestones. Hosted end-to-end verification is separate; no live model, latency, cost, or translation-quality result is claimed.
