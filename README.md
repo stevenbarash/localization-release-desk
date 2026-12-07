@@ -23,6 +23,8 @@ Source edits and publication both lock the case row. A publish first checks its 
 
 The AI SDK calls Gateway for structured Russian copy and a short English reviewer note using the pinned source and glossary. `POST /api/runs/current/approve` takes the displayed `draftId` and optional `simulateLostResponse` boolean, never translation text. The durable approval hook is registered before `awaiting_review`. The CMS sees the exact approved Russian and one stable key. When armed, simulated loss occurs only **after** the CMS returns a newly committed receipt; Workflow retries publication without another approval.
 
+If draft generation fails, the desk shows a reason and next step without exposing the provider error or changing the storefront. Operators can inspect the allowlisted error name, HTTP status, and reason code in the Workflow logs. Check the configured `provider/model` ID and Gateway authentication first if no model request reached Gateway.
+
 The server evaluates `publishing-enabled` afresh before every publish attempt. Disabled or failed flag evaluation only permits a read-only receipt lookup. After two unconfirmed attempts, the run keeps its original payload and key and reports `pending_reconciliation` if lookup cannot confirm a receipt. `POST /api/runs/current/reconcile` takes the displayed `draftId` and reconciliation `round`. It resumes the same operation; any replay that might write requires a new enabled decision. An unresolved run is not replaced with a new publication key.
 
 ## Reproduce locally
@@ -34,6 +36,7 @@ pnpm install --frozen-lockfile
 pnpm check
 pnpm build
 pnpm test:contract
+pnpm test:generation
 pnpm test:workflow
 pnpm exec playwright-core install chromium --only-shell
 pnpm test:e2e
@@ -43,6 +46,8 @@ pnpm eval:test
 The contract, Workflow, and browser suites start the production Next.js handler and use isolated, disposable Postgres 17 and PostgREST containers. The local gateway listens only on loopback; no cloud credentials or existing databases are used. Run the build before these suites so that `next start` serves the current application.
 
 The contract suite exercises real policy reads, CMS outages, isolated reviewer sessions, stale approvals, same-key replay, conflicting text, duplicate publication, eight edit/publish races, and denial of direct CMS calls by non-service clients. Russian text in these tests is fixed data, not model output.
+
+The generation suite checks the pinned SDK’s error classes and HTTP error normalization with a stubbed response. It does not call a model.
 
 The Workflow suite uses fixed Russian copy and a controllable local Flags datafile, not hosted Gateway or Flags. It covers replay after a server restart, reviewer isolation, double approval, stale review, lost-response recovery, disabling writes and recovering a receipt after the flag provider fails, bounded transport failure, and the per-case generation cap.
 

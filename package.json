@@ -12,12 +12,14 @@
     "start": "next start",
     "check": "next typegen && tsc --noEmit",
     "test:contract": "node --test tests/contract.test.mjs",
+    "test:generation": "node --test tests/generation.test.mjs",
     "test:workflow": "node --test tests/workflow.test.mjs",
     "test:e2e": "node --test tests/reviewer.e2e.test.mjs",
     "eval:test": "node --test eval/evaluation.test.js",
     "eval:live": "node eval/live.mjs"
   },
   "dependencies": {
+    "@ai-sdk/gateway": "4.0.163",
     "@vercel/flags-core": "1.12.0",
     "ai": "7.1.1",
     "next": "16.5.1",

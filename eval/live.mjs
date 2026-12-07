@@ -52,8 +52,13 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     console.error("Live evaluation is opt-in. Set RUN_LIVE_EVAL=1 to make model calls.");
     process.exitCode = 2;
   } else {
-    const { generateTranslation } = await import("../lib/translation.ts");
-    const report = await runLiveEvaluation(generateTranslation);
-    console.log(JSON.stringify(report, null, 2));
+    const { classifyGenerationFailure, generateTranslation } = await import("../lib/translation.ts");
+    try {
+      const report = await runLiveEvaluation(generateTranslation);
+      console.log(JSON.stringify(report, null, 2));
+    } catch (error) {
+      console.error("Live evaluation failed", classifyGenerationFailure(error));
+      process.exitCode = 1;
+    }
   }
 }

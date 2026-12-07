@@ -14,7 +14,7 @@ async function listen(server) {
   return server.address().port;
 }
 
-export async function startDesk(t, cms) {
+export async function startDesk(t, cms, { deterministicDrafts = true } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'desk-workflow-'));
   const control = join(directory, 'flag');
   const setFlag = value => writeFileSync(control, value);
@@ -49,10 +49,13 @@ export async function startDesk(t, cms) {
   const reviewerCode = crypto.randomUUID();
   const env = {
     PATH: process.env.PATH,
+    XDG_DATA_HOME: directory, // Isolate the SDK's local Vercel CLI and OIDC token caches.
     __NEXT_PROCESSED_ENV: '1', // Do not load a developer's linked .env.local in these tests.
     NEXT_TELEMETRY_DISABLED: '1',
     WORKFLOW_TARGET_WORLD: 'local', WORKFLOW_LOCAL_DATA_DIR: directory, WORKFLOW_LOCAL_BASE_URL: url,
-    DESK_LOCAL_TEST_FLAG_FILE: control,
+    // With the deterministic shortcut off, the real SDK fails locally before
+    // transport: this child has neither a Gateway key nor an OIDC token.
+    ...(deterministicDrafts ? { DESK_LOCAL_TEST_FLAG_FILE: control } : { GATEWAY_MODEL_ID: 'openai/gpt-4.1-mini' }),
     CMS_URL: `http://127.0.0.1:${cmsPort}`, CMS_SERVER_KEY: cms.key,
     DEMO_REVIEWER_CODE: reviewerCode, SESSION_SIGNING_SECRET: crypto.randomUUID(),
   };

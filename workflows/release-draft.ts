@@ -1,8 +1,8 @@
 import { getStepMetadata, getWritable, RetryableError, sleep } from 'workflow';
 import { CmsError, lookupReceipt, publish, type Publication, type ReceiptLookup } from '../lib/cms';
 import { publishingEnabled } from '../lib/publishing-flag';
-import type { CmsOutcome, Draft, PublishOutcome, RunEvent, RunOutcome, TranslationSource } from '../lib/run-contract';
-import { generateTranslation, type Translation } from '../lib/translation';
+import type { CmsOutcome, Draft, GenerationFailureReason, PublishOutcome, RunEvent, RunOutcome, TranslationSource } from '../lib/run-contract';
+import { classifyGenerationFailure, generateTranslation, type Translation } from '../lib/translation';
 import { localTestConfig } from '../lib/workflow-environment';
 import { approvalHook, reconciliationHook, reconciliationToken } from './review-hooks';
 
@@ -18,7 +18,7 @@ export async function releaseDraft(input: ReleaseInput): Promise<RunOutcome> {
   const { draftId, source } = input;
   await emit({ type: 'generating', draftId, source });
   const generated = await makeDraft(draftId, source, input.locale, input.glossary);
-  if (!generated) return finish({ status: 'generation_failed' });
+  if ('failure' in generated) return finish({ status: 'generation_failed', reason: generated.failure });
   const { russian, reviewerNote, modelId } = generated;
   const draft: Draft = { draftId, source, locale: input.locale, russian, reviewerNote, modelId };
 
@@ -55,7 +55,7 @@ export async function releaseDraft(input: ReleaseInput): Promise<RunOutcome> {
 }
 
 async function makeDraft(draftId: string, source: TranslationSource, locale: 'ru',
-  glossary: readonly string[]): Promise<GeneratedDraft | null> {
+  glossary: readonly string[]): Promise<GeneratedDraft | { failure: GenerationFailureReason }> {
   'use step';
   if (localTestConfig()) {
     const anchor = source.anchor === 'delivery' ? 'доставки' : 'покупки';
@@ -67,8 +67,13 @@ async function makeDraft(draftId: string, source: TranslationSource, locale: 'ru
     };
   }
   // A provider failure consumes this admission. Never silently manufacture alternate text.
-  const translation = await generateTranslation(source, glossary).catch(() => null);
-  return translation && { draftId, source, locale, ...translation };
+  try {
+    return { draftId, source, locale, ...await generateTranslation(source, glossary) };
+  } catch (error) {
+    const diagnostic = classifyGenerationFailure(error);
+    console.warn('Draft generation failed', diagnostic);
+    return { failure: diagnostic.code };
+  }
 }
 makeDraft.maxRetries = 0;
 

@@ -232,3 +232,26 @@ test('reviewer desk through a real browser and disposable CMS', { timeout: 60_00
     assert.equal(await button(page, 'Approve Russian draft').count(), 0, 'old draft is not retained after rebinding');
   });
 });
+
+test('unauthenticated Gateway shows a safe diagnostic and leaves the storefront unchanged', { timeout: 25_000 }, async t => {
+  const app = await startDesk(t, await startCms(t), { deterministicDrafts: false });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const { page } = await setupPage(t, browser);
+  await page.goto(app.url);
+  await enter(page, app);
+  const events = page.waitForResponse(response => new URL(response.url()).pathname === '/api/runs/current/events' && response.ok());
+  await button(page, 'Generate Russian draft').click();
+  const response = await page.request.get((await events).url());
+  assert.equal(response.status(), 200);
+  const history = (await response.text()).trimEnd().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(history.map(event => event.type), ['generating', 'finished']);
+  assert.deepEqual(history.at(-1).outcome, { status: 'generation_failed', reason: 'authentication' });
+  await visible(button(page, 'Retry draft generation'));
+  await page.reload();
+  await visible(section(page, 'Russian draft').getByText(/ask the desk operator to check AI Gateway access/i));
+  assert.equal(await button(page, 'Approve Russian draft').count(), 0);
+  await visible(text(section(page, 'Live storefront'), 'Previously approved seed'));
+  await visible(text(section(page, 'Live storefront'), '0'));
+  await capture(page, 'desktop-generation-error.png');
+});

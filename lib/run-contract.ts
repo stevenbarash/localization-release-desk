@@ -21,7 +21,13 @@ export type CmsOutcome =
   | { status: 'stale_source'; revision: number }
   | { status: 'key_reuse' };
 export type PublishOutcome = CmsOutcome | { status: 'draft_only' | 'publish_rejected' };
-export type RunOutcome = PublishOutcome | { status: 'generation_failed' | 'review_expired' };
+export type GenerationFailureReason =
+  | 'authentication' | 'quota_or_credits' | 'model_unavailable'
+  | 'invalid_output' | 'transient_provider' | 'unknown';
+
+export type RunOutcome = PublishOutcome
+  | { status: 'generation_failed'; reason: GenerationFailureReason }
+  | { status: 'review_expired' };
 
 type AttemptResult =
   | PublishOutcome

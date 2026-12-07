@@ -1,7 +1,7 @@
 'use client';
 
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
-import type { RunEvent, TranslationSource } from '../lib/run-contract';
+import type { GenerationFailureReason, RunEvent, TranslationSource } from '../lib/run-contract';
 import { type CaseState, type Desk, useDesk } from './use-desk';
 type Attempt = Extract<RunEvent, { type: 'publish_attempt' }>;
 type Tone = 'quiet' | 'active' | 'good' | 'warn' | 'bad';
@@ -27,8 +27,16 @@ const explanations = {
   key_reuse: 'The CMS refused a conflicting payload. Refresh to confirm what is live before continuing.',
   draft_only: 'Publishing was disabled or could not be verified. The storefront did not change.',
   publish_rejected: 'The CMS rejected the write. Refresh to check the storefront before trying again.',
-  generation_failed: 'No draft was produced. Try generating the Russian draft again.',
   review_expired: 'The review window expired. Generate a new draft to continue.',
+};
+
+const generationHelp: Record<GenerationFailureReason, string> = {
+  authentication: 'The translation request could not authenticate. Ask the desk operator to check AI Gateway access before retrying.',
+  quota_or_credits: 'AI Gateway reported a usage limit or payment requirement. Ask the desk operator to check credits or limits before retrying.',
+  model_unavailable: 'The translation model is not configured or could not be used. Ask the desk operator to check the model ID and access.',
+  invalid_output: 'The model did not return a valid Russian draft and reviewer note. Retry generation; if it happens again, contact the desk operator.',
+  transient_provider: 'The translation service could not complete the request. Wait a moment, then retry generation.',
+  unknown: 'The reason could not be verified. Ask the desk operator to check the server logs before retrying.',
 };
 
 const streamLabels = {
@@ -132,6 +140,7 @@ function Review({ desk, source, reset }: { desk: Desk; source: TranslationSource
   const phase = events.findLast(event => event.type !== 'publish_attempt');
   const draft = draftEvent?.draft;
   const outcome = phase?.type === 'finished' ? phase.outcome : run?.outcome;
+  const generationFailed = outcome?.status === 'generation_failed';
   const changed = pinned && pinned.revision !== source.revision;
   const approvalKey = run && `approve:${run.draftId}`;
   const reconcileKey = run && phase?.type === 'pending_reconciliation' && `reconcile:${run.draftId}:${phase.round}`;
@@ -147,14 +156,17 @@ function Review({ desk, source, reset }: { desk: Desk; source: TranslationSource
     canReview ? ['Awaiting review', changed ? 'warn' : 'active'] : run ? ['Preparing draft', 'active'] : ['No draft', 'quiet'];
 
   return <Panel id="russian-draft" step="02" title="Russian draft" meta={<Chip>RU · {pinned ? `Revision ${pinned.revision}` : 'Review'}</Chip>}>
-    <div className="review-status" role="status"><Chip tone={tone}>{label}</Chip></div>
+    <div className="review-status" role="status">
+      <Chip tone={tone}>{label}</Chip>
+      {generationFailed && <p className="panel-description">No draft was saved. {generationHelp[outcome.reason] ?? generationHelp.unknown}</p>}
+    </div>
     {draft ? <>
       <Copy lang="ru">{draft.russian}</Copy>
       <div className="review-note"><h3>Reviewer note</h3><p>{draft.reviewerNote}</p></div>
-    </> : <p className="panel-description">{active ? 'Waiting for the translation and reviewer note.' : 'Generate a Russian draft from the current English revision. Nothing goes live until you approve it.'}</p>}
+    </> : !generationFailed && <p className="panel-description">{active ? 'Waiting for the translation and reviewer note.' : 'Generate a Russian draft from the current English revision. Nothing goes live until you approve it.'}</p>}
     {pinned && <details className="snapshot"><summary>English source snapshot · revision {pinned.revision}</summary><p>{pinned.english}</p></details>}
     {changed && <PhraseChange from={pinned} to={source} />}
-    {outcome && <p className="panel-description">{explanations[outcome.status]}</p>}
+    {outcome && !generationFailed && <p className="panel-description">{explanations[outcome.status]}</p>}
     {unavailable && <p className="panel-description">The run ended unexpectedly. Refresh to check the live copy and any recorded receipt. Do not assume publication failed.</p>}
     {canReview && <div className="review-controls">
       {changed && <p id="stale-help">This draft uses an older revision. You can submit it to see the CMS block the stale approval.</p>}
@@ -178,7 +190,7 @@ function Review({ desk, source, reset }: { desk: Desk; source: TranslationSource
     </div>}
     {(!run || run.status === 'completed') && <div className="review-controls">
       <button className="button primary" type="button" disabled={locked || Boolean(caseError)} onClick={() => void act('runs')}>
-        {busy === 'runs' ? 'Requesting draft…' : run ? 'Generate fresh draft' : 'Generate Russian draft'}
+        {busy === 'runs' ? 'Requesting draft…' : generationFailed ? 'Retry draft generation' : run ? 'Generate fresh draft' : 'Generate Russian draft'}
       </button>
     </div>}
   </Panel>;
