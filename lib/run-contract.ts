@@ -27,7 +27,7 @@ export type PublishDecision = PublishOutcome
   | { status: 'pending_reconciliation' };
 export type GenerationFailureReason =
   | 'authentication' | 'quota_or_credits' | 'model_unavailable'
-  | 'invalid_output' | 'transient_provider' | 'unknown';
+  | 'incomplete_output' | 'invalid_output' | 'transient_provider' | 'unknown';
 
 export type RunOutcome = PublishOutcome
   | { status: 'generation_failed'; reason: GenerationFailureReason }

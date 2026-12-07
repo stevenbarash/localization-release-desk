@@ -98,3 +98,83 @@ test('SDK sends the trimmed model ID once and classifies its HTTP 402 response',
   });
   assert.equal(transport.mock.callCount(), 1);
 });
+
+const reasoningUsage = {
+  inputTokens: { total: 240 },
+  outputTokens: { total: 768, text: 0, reasoning: 768 },
+  raw: { detail: privateDetail },
+};
+
+test('a reasoning-only response at the token limit leaves no draft and logs only safe usage', async t => {
+  setEnv(t, 'GATEWAY_MODEL_ID', 'stealth/tinsel-alpha');
+  setEnv(t, 'AI_GATEWAY_API_KEY', 'offline-sdk-test-key');
+  const info = t.mock.method(console, 'info', () => {});
+  const fetch = t.mock.method(globalThis, 'fetch', () => Response.json({
+    content: [{ type: 'reasoning', text: privateDetail }],
+    finishReason: { unified: 'length', raw: privateDetail },
+    usage: reasoningUsage,
+  }));
+  await assert.rejects(generateTranslation(source), error => {
+    assert.deepEqual(classifyGenerationFailure(error), { code: 'incomplete_output', name: 'AI_NoOutputGeneratedError' });
+    return true;
+  });
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(info.mock.calls.map(({ arguments: args }) => args), [['Draft generation response', {
+    modelId: 'stealth/tinsel-alpha',
+    finishReason: 'length',
+    inputTokens: 240,
+    outputTokens: 768,
+    reasoningTokens: 768,
+    textTokens: 0,
+  }]]);
+});
+
+test('truncated JSON and malformed completed output stay distinct', async t => {
+  setEnv(t, 'GATEWAY_MODEL_ID', 'stealth/tinsel-alpha');
+  setEnv(t, 'AI_GATEWAY_API_KEY', 'offline-sdk-test-key');
+  t.mock.method(console, 'info', () => {});
+  const fetch = t.mock.method(globalThis, 'fetch', () => {
+    throw new Error('Unexpected transport call');
+  });
+  fetch.mock.mockImplementationOnce(() => Response.json({
+    content: [{ type: 'text', text: '{"russian":"Можно вернуть то' }],
+    finishReason: { unified: 'length' },
+    usage: reasoningUsage,
+  }));
+  fetch.mock.mockImplementationOnce(() => Response.json({
+    content: [{ type: 'text', text: JSON.stringify({ russian: 'Можно вернуть товар.', reviewerNote: ' ' }) }],
+    finishReason: { unified: 'stop' },
+    usage: reasoningUsage,
+  }), 1);
+  await assert.rejects(generateTranslation(source), error => {
+    assert.deepEqual(classifyGenerationFailure(error), { code: 'incomplete_output', name: 'AI_NoObjectGeneratedError' });
+    return true;
+  });
+  await assert.rejects(generateTranslation(source), error => {
+    assert.deepEqual(classifyGenerationFailure(error), { code: 'invalid_output', name: 'AI_NoObjectGeneratedError' });
+    return true;
+  });
+});
+
+test('unexpected provider finish reasons and counts do not enter diagnostics', async t => {
+  setEnv(t, 'GATEWAY_MODEL_ID', 'stealth/tinsel-alpha');
+  setEnv(t, 'AI_GATEWAY_API_KEY', 'offline-sdk-test-key');
+  const info = t.mock.method(console, 'info', () => {});
+  t.mock.method(globalThis, 'fetch', () => Response.json({
+    content: [],
+    finishReason: { unified: privateDetail, raw: privateDetail },
+    usage: {
+      inputTokens: { total: -1 },
+      outputTokens: { total: 1.5, reasoning: privateDetail, text: 0 },
+    },
+  }));
+  await assert.rejects(generateTranslation(source), NoOutputGeneratedError.isInstance);
+  assert.deepEqual(info.mock.calls.map(({ arguments: args }) => args), [['Draft generation response', {
+    modelId: 'stealth/tinsel-alpha',
+    finishReason: 'unknown',
+    inputTokens: null,
+    outputTokens: null,
+    reasoningTokens: null,
+    textTokens: 0,
+  }]]);
+});

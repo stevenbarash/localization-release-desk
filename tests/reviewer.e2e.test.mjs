@@ -314,6 +314,7 @@ test('unauthenticated Gateway shows a safe diagnostic and leaves the storefront 
   await visible(button(page, 'Retry draft generation'));
   await page.reload();
   await visible(section(page, 'Russian draft').getByText(/ask the desk operator to check AI Gateway access/i));
+  await visible(section(page, 'Russian draft').getByRole('status').getByText(/the storefront did not change/i));
   assert.equal(await button(page, 'Approve Russian draft').count(), 0);
   await visible(text(section(page, 'Live storefront'), 'Previously approved seed'));
   await visible(text(section(page, 'Live storefront'), '0'));

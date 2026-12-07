@@ -35,7 +35,8 @@ const generationHelp: Record<GenerationFailureReason, string> = {
   authentication: 'The translation request could not authenticate. Ask the desk operator to check AI Gateway access before retrying.',
   quota_or_credits: 'AI Gateway reported a usage limit or payment requirement. Ask the desk operator to check credits or limits before retrying.',
   model_unavailable: 'The translation model is not configured or could not be used. Ask the desk operator to check the model ID and access.',
-  invalid_output: 'The model did not return a valid Russian draft and reviewer note. Retry generation; if it happens again, contact the desk operator.',
+  incomplete_output: 'The translation service stopped before returning a complete draft. Retry draft generation. If it keeps happening, contact the desk operator.',
+  invalid_output: 'The translation service did not return a usable Russian draft and reviewer note. Retry draft generation. If it keeps happening, contact the desk operator.',
   transient_provider: 'The translation service could not complete the request. Wait a moment, then retry generation.',
   unknown: 'The reason could not be verified. Ask the desk operator to check the server logs before retrying.',
 };
@@ -163,7 +164,7 @@ function Review({ desk, source, reset }: { desk: Desk; source: TranslationSource
   return <Panel id="russian-draft" step="02" title="Russian draft" meta={<Chip>RU · {pinned ? `Revision ${pinned.revision}` : 'Review'}</Chip>}>
     <div className="review-status" role="status">
       <Chip tone={tone}>{label}</Chip>
-      {generationFailed && <p className="panel-description">No draft was saved. {generationHelp[outcome.reason] ?? generationHelp.unknown}</p>}
+      {generationFailed && <p className="panel-description">{generationHelp[outcome.reason] ?? generationHelp.unknown} The storefront did not change.</p>}
     </div>
     {draft ? <>
       <Copy lang="ru">{draft.russian}</Copy>
