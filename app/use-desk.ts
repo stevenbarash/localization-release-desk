@@ -17,7 +17,7 @@ type Run = {
   outcome?: RunOutcome;
 };
 
-type Action = 'session' | 'source' | 'runs' | 'approve' | 'reconcile';
+type Action = 'session' | 'source' | 'runs' | 'approve' | 'reconcile' | 'resume';
 type StreamStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed' | 'paused';
 export type Desk = {
   caseState: CaseState | null;
@@ -35,7 +35,7 @@ export type Desk = {
 };
 const current = '/api/runs/current';
 const actions = { session: '/api/session', source: '/api/source', runs: '/api/runs',
-  approve: `${current}/approve`, reconcile: `${current}/reconcile` };
+  approve: `${current}/approve`, reconcile: `${current}/reconcile`, resume: `${current}/resume` };
 const emptyEvents: RunEvent[] = [];
 // The events route closes after 25 seconds, including during a quiet human review.
 const healthyConnectionMs = 20_000;

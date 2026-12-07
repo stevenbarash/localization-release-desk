@@ -7,7 +7,7 @@ A retailer corrects its return window from **14 days after delivery** to **14 da
 1. Open the desk and enter your reviewer code to create a private synthetic case. Select **Generate Russian draft**. Compare the exact Russian draft, its reviewer note, and the English source snapshot. Reloading restores the current draft.
 2. Select **Simulate CMS edit**, then approve the original draft. The changed phrase shows **of delivery → of purchase**. The CMS rejects the stale approval, and the seed translation remains live with zero new receipts.
 3. Select **Generate fresh draft**, check that the 14-day window now starts at purchase, and turn on **Simulate lost publish response** before approving. Release activity shows the committed write and the retry returning the same receipt ID and commit time. The live text matches the approved draft and the CMS counts one receipt.
-4. **Refresh case** reloads the current CMS state and run activity. If a run cannot confirm publication, **Reconcile publication** resumes the same operation. **Start new case** requires re-entering the reviewer code and switches this browser to a fresh case.
+4. **Refresh case** reloads the current CMS state and run activity. When publishing is paused, **Resume publishing** checks whether the approved draft can publish now. If the run cannot confirm an earlier write, **Reconcile publication** checks the same operation instead. **Start new case** requires re-entering the reviewer code and switches this browser to a fresh case.
 
 ## How it works
 
@@ -25,7 +25,9 @@ The AI SDK calls Gateway for structured Russian copy and a short English reviewe
 
 If draft generation fails, the desk shows a reason and next step without exposing the provider error or changing the storefront. Operators can inspect the allowlisted error name, HTTP status, and reason code in the Workflow logs. Check the configured `provider/model` ID and Gateway authentication first if no model request reached Gateway.
 
-The server evaluates `publishing-enabled` afresh before every publish attempt. Disabled or failed flag evaluation only permits a read-only receipt lookup. After two unconfirmed attempts, the run keeps its original payload and key and reports `pending_reconciliation` if lookup cannot confirm a receipt. `POST /api/runs/current/reconcile` takes the displayed `draftId` and reconciliation `round`. It resumes the same operation; any replay that might write requires a new enabled decision. An unresolved run is not replaced with a new publication key.
+The server evaluates `publishing-enabled` afresh before every publish attempt. A disabled flag or failed decision allows only a read-only receipt lookup. With no known unconfirmed write and no receipt, the run waits in `publishing_paused`. Enabling the flag does not release it automatically. **Resume publishing** (`POST /api/runs/current/resume`) takes only the displayed `draftId` and `round`. It keeps the approved text and original key, without a new generation or approval. If publishing is still disabled, the run pauses again. If the source has changed, the CMS rejects the stale draft and the reviewer must generate and approve a fresh one.
+
+When a write might already have committed, a matching receipt can settle the run even with publishing disabled. If lookup cannot confirm the write, the run waits in `pending_reconciliation` instead. **Reconcile publication** (`POST /api/runs/current/reconcile`) takes the displayed `draftId` and reconciliation `round`; any replay that might write still requires a fresh enabled decision. Neither pause allows a replacement draft in the same case while the run is unresolved.
 
 ## Reproduce locally
 
@@ -49,9 +51,9 @@ The contract suite exercises real policy reads, CMS outages, isolated reviewer s
 
 The generation suite checks the pinned SDK’s error classes and HTTP error normalization with a stubbed response. It does not call a model.
 
-The Workflow suite uses fixed Russian copy and a controllable local Flags datafile, not hosted Gateway or Flags. It covers replay after a server restart, reviewer isolation, double approval, stale review, lost-response recovery, disabling writes and recovering a receipt after the flag provider fails, bounded transport failure, and the per-case generation cap.
+The Workflow suite uses fixed Russian copy and a controllable local Flags datafile, not hosted Gateway or Flags. It covers a durable pause across restart, explicit and duplicate resumes, action and case isolation, source changes during a pause, read-only receipt recovery when the flag provider fails, bounded transport failure and reconciliation, and the per-case generation cap.
 
-The Chromium suite drives the desk at desktop and mobile widths. It checks review recovery after refresh, stale rejection, a lost response with one receipt, case reset and isolation, and reconciliation. It also exercises event-stream interruption and automatic reconnection without restarting the workflow. Set `DESK_E2E_ARTIFACT_DIR` to write local screenshots.
+The Chromium suite drives the desk at desktop and mobile widths. It checks review recovery after refresh, stale rejection, a lost response with one receipt, durable pause and resume, case reset and isolation, and reconciliation. It also exercises event-stream interruption and automatic reconnection without restarting the workflow. Set `DESK_E2E_ARTIFACT_DIR` to write local screenshots.
 
 `pnpm eval:test` checks the advisory evaluation rubric using fixed translations, including a schema-valid example with the wrong timing anchor. To generate live evaluations, explicitly set `RUN_LIVE_EVAL=1`, export `GATEWAY_MODEL_ID` and arrange Gateway authentication before running `pnpm eval:live`. This makes three potentially billable calls. The report separates number, timing, and exclusion checks; bilingual naturalness and semantic sign-off remain human decisions. It records the Gateway generation ID when returned but does not estimate cost.
 

@@ -1,14 +1,14 @@
 import { getStepMetadata, getWritable, RetryableError, sleep } from 'workflow';
 import { CmsError, lookupReceipt, publish, type Publication, type ReceiptLookup } from '../lib/cms';
 import { publishingEnabled } from '../lib/publishing-flag';
-import type { CmsOutcome, Draft, GenerationFailureReason, PublishOutcome, RunEvent, RunOutcome, TranslationSource } from '../lib/run-contract';
+import type { CmsOutcome, Draft, GenerationFailureReason, PublishDecision, RunEvent, RunOutcome, TranslationSource } from '../lib/run-contract';
 import { classifyGenerationFailure, generateTranslation, type Translation } from '../lib/translation';
 import { localTestConfig } from '../lib/workflow-environment';
-import { approvalHook, reconciliationHook, reconciliationToken } from './review-hooks';
+import { approvalHook, publishingResumeHook, reconciliationHook, roundToken } from './review-hooks';
 
 type ReleaseInput = {
   caseId: string; draftId: string; locale: 'ru'; source: TranslationSource;
-  glossary: readonly string[]; approvalToken: string; reconciliationBase: string;
+  glossary: readonly string[]; approvalToken: string; reconciliationBase: string; resumeBase: string;
 };
 
 type GeneratedDraft = Draft & Pick<Translation, 'durationMs' | 'generationId'>;
@@ -35,22 +35,26 @@ export async function releaseDraft(input: ReleaseInput): Promise<RunOutcome> {
   // The server-generated UUID is both the draft identity and its single publication key.
   const payload: Publication = { caseId: input.caseId, key: draftId, draftId, revision: source.revision,
     russian, locale: input.locale };
+  let possiblyCommitted = false;
   for (let round = 0; ; round++) {
     await emit({ type: 'publishing', draftId });
-    let outcome: PublishOutcome | null;
+    let outcome: PublishDecision;
     try {
-      outcome = await publishAttempt(payload, round, simulateLostResponse && round === 0);
+      outcome = await publishAttempt(payload, round, possiblyCommitted, simulateLostResponse && !possiblyCommitted);
     } catch {
       // A step can fail after the remote CMS committed, including during event writes.
       outcome = await recoverReceipt(payload, round);
     }
-    if (outcome) return finish(outcome);
+    if (outcome.status !== 'publishing_paused' && outcome.status !== 'pending_reconciliation') return finish(outcome);
 
     const nextRound = round + 1;
-    using hook = reconciliationHook.create({ token: reconciliationToken(input.reconciliationBase, nextRound) });
-    if (await hook.getConflict()) throw new Error('Reconciliation hook already owned');
-    await emit({ type: 'pending_reconciliation', draftId, round: nextRound });
-    await hook; // Only this case/draft/round can resume this hook. No approval or text is taken again.
+    possiblyCommitted = outcome.status === 'pending_reconciliation';
+    const actionHook = possiblyCommitted ? reconciliationHook : publishingResumeHook;
+    const base = possiblyCommitted ? input.reconciliationBase : input.resumeBase;
+    using hook = actionHook.create({ token: roundToken(base, nextRound) });
+    if (await hook.getConflict()) throw new Error('Publication hook already owned');
+    await emit({ type: outcome.status, draftId, round: nextRound });
+    await hook;
   }
 }
 
@@ -108,9 +112,9 @@ async function loggedLookup(payload: Publication, round: number, attempt: number
   }
   const result = receipt ?? (possiblyCommitted
     ? { status: 'pending_reconciliation' as const }
-    : { status: 'draft_only' as const });
+    : { status: 'publishing_paused' as const });
   await writeEvent({ type: 'publish_attempt', round, attempt, keySuffix: payload.key.slice(-8), mode: 'lookup', result });
-  return result.status === 'pending_reconciliation' ? null : result;
+  return result;
 }
 
 async function recoverReceipt(payload: Publication, round: number) {
@@ -119,10 +123,12 @@ async function recoverReceipt(payload: Publication, round: number) {
 }
 recoverReceipt.maxRetries = 0;
 
-async function publishAttempt(payload: Publication, round: number, simulateLostResponse: boolean): Promise<PublishOutcome | null> {
+async function publishAttempt(payload: Publication, round: number, priorUnconfirmedWrite: boolean,
+  simulateLostResponse: boolean): Promise<PublishDecision> {
   'use step';
   const { attempt, maxAttempts } = getStepMetadata();
-  const possiblyCommitted = round > 0 || attempt > 1;
+  // A replayed step invocation can follow an interruption after the CMS received the write.
+  const possiblyCommitted = priorUnconfirmedWrite || attempt > 1;
   if (!await publishingEnabled().catch(() => false)) return loggedLookup(payload, round, attempt, possiblyCommitted);
 
   const keySuffix = payload.key.slice(-8);

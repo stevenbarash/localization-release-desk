@@ -5,7 +5,8 @@ import { startCms } from './cms.mjs';
 import { startDesk } from './desk.mjs';
 
 const paths = { runs: '/api/runs', current: '/api/runs/current', events: '/api/runs/current/events',
-  approve: '/api/runs/current/approve', reconcile: '/api/runs/current/reconcile', source: '/api/source', state: '/api/case' };
+  approve: '/api/runs/current/approve', resume: '/api/runs/current/resume', reconcile: '/api/runs/current/reconcile',
+  source: '/api/source', state: '/api/case' };
 
 async function run(desk) {
   const res = await desk.post(paths.runs);
@@ -28,7 +29,7 @@ async function events(desk, runId, until) {
       const event = JSON.parse(pending.slice(0, newline));
       pending = pending.slice(newline + 1);
       list.push(event);
-      if (until && event.type === until) return list;
+      if (typeof until === 'function' ? until(event) : event.type === until) return list;
     }
   }
   assert.equal(pending, '', 'stream ends at a valid NDJSON boundary');
@@ -51,6 +52,11 @@ async function status(desk, expected) {
 const attempts = list => list.filter(event => event.type === 'publish_attempt');
 const review = async (desk, binding) => (await events(desk, binding.runId, 'awaiting_review')).at(-1).draft;
 const approve = (desk, draftId, simulateLostResponse = false) => desk.post(paths.approve, { draftId, simulateLostResponse });
+const waitForRound = async (desk, { runId, draftId }, type, round) => {
+  const list = await events(desk, runId, event => event.type === type && event.round === round);
+  assert.deepEqual(list.at(-1), { type, draftId, round });
+  return list;
+};
 const storefront = async desk => (await desk.get(paths.state)).json();
 
 test('review and publish through Workflow Local World and disposable CMS', { timeout: 90_000 }, async t => {
@@ -134,20 +140,103 @@ test('review and publish through Workflow Local World and disposable CMS', { tim
     assert.deepEqual(live.live, { revision: 2, russian: draft.russian, seed: false, receipt: replay.result.receipt });
   });
 
-  await t.test('A8 locally: flag changes mid-review and a failed provider decision after commit never write', async () => {
-    const desk = await app.session();
-    const first = await run(desk);
-    await review(desk, first);
+  await t.test('an approved draft pauses durably until an explicit same-case, same-round resume', async () => {
+    const desk = await app.session(), outsider = await app.session();
+    const binding = await run(desk);
+    const draft = await review(desk, binding);
+    const seed = await storefront(desk);
     app.setFlag('off');
-    const before = app.traffic.length;
-    assert.equal((await approve(desk, first.draftId)).status, 202);
-    const draftOnly = await events(desk, first.runId);
-    assert.deepEqual(attempts(draftOnly).map(event => [event.mode, event.result.status]), [['lookup', 'draft_only']]);
-    assert.deepEqual(app.traffic.slice(before).map(entry => entry.name), ['lookup_receipt']);
-    assert.equal((await storefront(desk)).publicationCount, 0);
+    const start = app.traffic.length;
+    assert.equal((await approve(desk, draft.draftId, true)).status, 202);
+    const first = await waitForRound(desk, binding, 'publishing_paused', 1);
+    assert.deepEqual(attempts(first).map(event => [event.mode, event.result.status]), [['lookup', 'publishing_paused']]);
+    const roundOne = { draftId: draft.draftId, round: 1 };
+    const roundTwo = { draftId: draft.draftId, round: 2 };
+    assert.equal((await outsider.post(paths.resume, roundOne)).status, 404);
+    assert.equal((await desk.post(paths.resume, { ...roundOne, draftId: crypto.randomUUID() })).status, 404);
+    assert.equal((await desk.post(paths.resume, roundOne, 'https://other.invalid')).status, 403);
+    assert.equal((await desk.post(paths.resume, { ...roundOne, russian: 'not reviewed' })).status, 400);
+    assert.equal((await desk.post(paths.resume, { ...roundOne, simulateLostResponse: false })).status, 400);
+    assert.equal((await desk.post(paths.resume, roundTwo)).status, 200);
+    assert.equal((await desk.post(paths.reconcile, roundOne)).status, 200);
+    assert.equal((await approve(desk, draft.draftId)).status, 200);
+    assert.equal((await (await desk.post(paths.runs)).json()).runId, binding.runId);
+    assert.deepEqual(app.traffic.slice(start).map(call => call.name), ['lookup_receipt']);
+
+    const disabledResume = await desk.post(paths.resume, roundOne);
+    assert.equal(disabledResume.status, 202);
+    assert.deepEqual(await disabledResume.json(), { ...binding, status: 'resume_requested' });
+    const stillPaused = await waitForRound(desk, binding, 'publishing_paused', 2);
+    assert.deepEqual(attempts(stillPaused).map(event => [event.round, event.mode, event.result.status]), [
+      [0, 'lookup', 'publishing_paused'], [1, 'lookup', 'publishing_paused'],
+    ]);
+    assert.equal((await desk.post(paths.resume, roundOne)).status, 200);
+    assert.deepEqual(await storefront(desk), seed);
+    app.setFlag('on');
+    await app.restart();
+    assert.equal((await status(desk, 'running')).runId, binding.runId);
+    assert.deepEqual(await waitForRound(desk, binding, 'publishing_paused', 2), stillPaused);
+    assert.deepEqual(app.traffic.slice(start).map(call => call.name), ['lookup_receipt', 'lookup_receipt']);
+    assert.deepEqual(await storefront(desk), seed);
+
+    const resumes = await Promise.all([desk.post(paths.resume, roundTwo), desk.post(paths.resume, roundTwo)]);
+    assert.ok(resumes.some(res => res.status === 202));
+    assert.ok(resumes.every(res => res.status === 200 || res.status === 202));
+    const list = await events(desk, binding.runId);
+    assert.deepEqual(list.filter(event => event.type === 'awaiting_review').map(event => event.draft), [draft]);
+    assert.equal(list.filter(event => event.type === 'generating').length, 1);
+    const trail = attempts(list);
+    assert.deepEqual(trail.map(event => [event.round, event.attempt, event.mode, event.result.status]), [
+      [0, 1, 'lookup', 'publishing_paused'], [1, 1, 'lookup', 'publishing_paused'],
+      [2, 1, 'publish', 'simulated_response_loss'], [2, 2, 'publish', 'replayed'],
+    ]);
+    const { receipt, committedAt } = trail[2].result;
+    assert.deepEqual(list.at(-1).outcome, { status: 'replayed', receipt, committedAt });
+    const calls = app.traffic.slice(start);
+    assert.deepEqual(calls.map(call => call.name), ['lookup_receipt', 'lookup_receipt', 'publish_translation', 'publish_translation']);
+    for (const { payload } of calls) assert.deepEqual(payload, {
+      p_case: desk.caseId, p_key: draft.draftId, p_draft: draft.draftId,
+      p_revision: draft.source.revision, p_locale: draft.locale, p_russian: draft.russian,
+    });
+    const live = await storefront(desk);
+    assert.equal(live.publicationCount, 1);
+    assert.equal(live.live.receipt, receipt);
+    assert.equal(live.live.russian, draft.russian);
+  });
+
+  await t.test('a source edit during a fail-closed pause requires a fresh draft and approval', async () => {
+    const desk = await app.session();
+    const seed = await storefront(desk);
+    const binding = await run(desk);
+    await review(desk, binding);
+    app.setFlag('provider-error');
+    const start = app.traffic.length;
+    assert.equal((await approve(desk, binding.draftId)).status, 202);
+    await waitForRound(desk, binding, 'publishing_paused', 1);
+    assert.equal((await desk.post(paths.source)).status, 200);
+    assert.deepEqual(app.traffic.slice(start).map(call => call.name), ['lookup_receipt']);
+    app.setFlag('on');
+    const resume = await desk.post(paths.resume, { draftId: binding.draftId, round: 1 });
+    assert.equal(resume.status, 202);
+    assert.deepEqual((await events(desk, binding.runId)).at(-1).outcome, { status: 'stale_source', revision: 2 });
+    assert.deepEqual(app.traffic.slice(start).map(call => call.name), ['lookup_receipt', 'publish_translation']);
+    const stale = await storefront(desk);
+    assert.deepEqual(stale.live, seed.live);
+    assert.equal(stale.publicationCount, 0);
     await status(desk, 'completed');
 
-    app.setFlag('on');
+    const fresh = await run(desk);
+    const draft = await review(desk, fresh);
+    assert.notEqual(fresh.draftId, binding.draftId);
+    assert.equal(draft.source.anchor, 'purchase');
+    assert.equal((await desk.post(paths.resume, { draftId: binding.draftId, round: 1 })).status, 404);
+    assert.equal((await storefront(desk)).publicationCount, 0);
+    assert.equal((await approve(desk, fresh.draftId)).status, 202);
+    assert.equal((await events(desk, fresh.runId)).at(-1).outcome.status, 'published');
+  });
+
+  await t.test('a failed flag decision after commit recovers the receipt without another write', async () => {
+    const desk = await app.session();
     const second = await run(desk);
     await review(desk, second);
     app.setCmsBehavior('flag-provider-down-after-commit');
@@ -182,12 +271,21 @@ test('review and publish through Workflow Local World and disposable CMS', { tim
     assert.equal((await (await desk.post(paths.runs)).json()).runId, first.runId);
     const fields = { draftId: first.draftId, round: pending.at(-1).round };
     assert.equal((await outsider.post(paths.reconcile, fields)).status, 404);
+    assert.equal((await desk.post(paths.resume, fields)).status, 200);
     app.setCmsBehavior(undefined);
+    app.setFlag('off');
     assert.equal((await desk.post(paths.reconcile, fields)).status, 202);
+    const stillPending = await waitForRound(desk, first, 'pending_reconciliation', 2);
+    assert.deepEqual(attempts(stillPending).slice(-1).map(event => [event.round, event.mode, event.result.status]),
+      [[1, 'lookup', 'pending_reconciliation']]);
+    app.setFlag('on');
+    assert.equal((await desk.post(paths.reconcile, { ...fields, round: 2 })).status, 202);
     const list = await events(desk, first.runId);
     assert.equal(list.at(-1).outcome.status, 'published');
     const calls = app.traffic.slice(start);
-    assert.deepEqual(calls.map(call => call.name), ['publish_translation', 'publish_translation', 'lookup_receipt', 'publish_translation']);
+    assert.deepEqual(calls.map(call => call.name), [
+      'publish_translation', 'publish_translation', 'lookup_receipt', 'lookup_receipt', 'publish_translation',
+    ]);
     for (const { payload } of calls) assert.deepEqual(payload, calls[0].payload);
     const state = await storefront(desk);
     assert.equal(state.publicationCount, 1);
@@ -195,7 +293,6 @@ test('review and publish through Workflow Local World and disposable CMS', { tim
   });
 
   await t.test('generation cap is server-side, survives reconnect, and is independent per case', async () => {
-    app.setFlag('off');
     const desk = await app.session();
     const draftIds = new Set();
     for (let i = 0; i < 6; i++) {
@@ -203,7 +300,7 @@ test('review and publish through Workflow Local World and disposable CMS', { tim
       draftIds.add(first.draftId);
       await review(desk, first);
       assert.equal((await approve(desk, first.draftId)).status, 202);
-      assert.equal((await events(desk, first.runId)).at(-1).outcome.status, 'draft_only');
+      assert.equal((await events(desk, first.runId)).at(-1).outcome.status, 'published');
       await status(desk, 'completed');
     }
     assert.equal(draftIds.size, 6);
@@ -211,6 +308,6 @@ test('review and publish through Workflow Local World and disposable CMS', { tim
     assert.equal(denied.status, 429);
     assert.deepEqual(await denied.json(), { error: 'generation_limit' });
     assert.equal((await (await app.session()).post(paths.runs)).status, 201);
-    assert.equal((await storefront(desk)).publicationCount, 0);
+    assert.equal((await storefront(desk)).publicationCount, 6);
   });
 });

@@ -17,7 +17,8 @@ const outcomes: Record<Attempt['result']['status'] | 'generation_failed' | 'revi
   review_expired: ['Review expired', 'warn'],
   simulated_response_loss: ['Committed · response lost', 'warn'],
   transport_unconfirmed: ['Delivery unconfirmed', 'warn'],
-  pending_reconciliation: ['Pending reconciliation', 'warn'],
+  pending_reconciliation: ['Publication unconfirmed', 'warn'],
+  publishing_paused: ['Publishing paused · no write attempted', 'warn'],
 };
 
 const explanations = {
@@ -118,7 +119,7 @@ function Activity({ desk }: { desk: Desk }) {
         const [status, tone] = outcomes[result.status];
         return <li key={index}>
           <div className="attempt-heading">
-            <h3>{round > 0 && `Reconciliation ${round} · `}{mode === 'publish' ? `Publish attempt ${attempt}` : `Receipt lookup · attempt ${attempt}`}</h3>
+            <h3>{round > 0 && `Round ${round} · `}{mode === 'publish' ? `Publish attempt ${attempt}` : `Receipt lookup · attempt ${attempt}`}</h3>
             <Chip tone={tone}>{status}</Chip>
           </div>
           <p className="key-suffix">Publication key ending in <code>{keySuffix}</code></p>
@@ -144,15 +145,19 @@ function Review({ desk, source, reset }: { desk: Desk; source: TranslationSource
   const changed = pinned && pinned.revision !== source.revision;
   const approvalKey = run && `approve:${run.draftId}`;
   const reconcileKey = run && phase?.type === 'pending_reconciliation' && `reconcile:${run.draftId}:${phase.round}`;
+  const resumeKey = phase?.type === 'publishing_paused' ? `resume:${phase.draftId}:${phase.round}` : null;
   const locked = Boolean(busy || refreshing || reset);
   const unavailable = run?.status === 'failed' || run?.status === 'cancelled';
   const active = run && run.status !== 'completed' && !unavailable;
   const canReview = active && draft && phase?.type === 'awaiting_review' && approvalKey !== ack;
   const canReconcile = active && phase?.type === 'pending_reconciliation' && reconcileKey !== ack;
+  const canResume = active && phase?.type === 'publishing_paused' && resumeKey !== ack;
   const submitting = active && ((phase?.type === 'awaiting_review' && approvalKey === ack) ||
-    (phase?.type === 'pending_reconciliation' && reconcileKey === ack));
+    (phase?.type === 'pending_reconciliation' && reconcileKey === ack) ||
+    (phase?.type === 'publishing_paused' && resumeKey === ack));
   const [label, tone]: [string, Tone] = outcome ? outcomes[outcome.status] : unavailable ? ['Run interrupted', 'bad'] : submitting ? ['Request received', 'active'] :
-    phase?.type === 'publishing' ? ['Publishing', 'active'] : phase?.type === 'pending_reconciliation' ? outcomes.pending_reconciliation :
+    phase?.type === 'publishing' ? ['Publishing', 'active'] : phase?.type === 'publishing_paused' ? ['Approved · publishing paused', 'warn'] :
+    phase?.type === 'pending_reconciliation' ? outcomes.pending_reconciliation :
     canReview ? ['Awaiting review', changed ? 'warn' : 'active'] : run ? ['Preparing draft', 'active'] : ['No draft', 'quiet'];
 
   return <Panel id="russian-draft" step="02" title="Russian draft" meta={<Chip>RU · {pinned ? `Revision ${pinned.revision}` : 'Review'}</Chip>}>
@@ -180,6 +185,13 @@ function Review({ desk, source, reset }: { desk: Desk; source: TranslationSource
         <span>Simulate lost publish response</span>
       </label>
       <p className="fault-help" id="fault-help">Optional: drop the first success response after the CMS commits. The workflow retries without a second approval.</p>
+    </div>}
+    {canResume && <div className="review-controls">
+      <p>Publishing paused before any write was attempted. Resume with the same approved draft. If the English source changed, the CMS will reject this draft and require a fresh review.</p>
+      <button className="button primary" type="button" disabled={locked || Boolean(caseError) || desk.stream === 'paused'}
+        onClick={() => void act('resume', { draftId: phase.draftId, round: phase.round }, resumeKey ?? undefined)}>
+        {busy === 'resume' ? 'Resuming publishing…' : 'Resume publishing'}
+      </button>
     </div>}
     {canReconcile && <div className="review-controls">
       <p>Publication could not be confirmed. Reconcile this draft using its original key; a new write still requires publishing to be enabled.</p>

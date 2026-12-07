@@ -7,11 +7,11 @@ import { json } from './reviewer';
 import type { RunOutcome } from './run-contract';
 import { RETURN_GLOSSARY } from './translation';
 import { releaseDraft } from '../workflows/release-draft';
-import { approvalHook, reconciliationHook, reconciliationToken } from '../workflows/review-hooks';
+import { approvalHook, publishingResumeHook, reconciliationHook, roundToken } from '../workflows/review-hooks';
 
 type Binding = { draftId: string; run: Run<RunOutcome> };
 
-type TokenPurpose = 'start' | 'approval' | 'reconcile';
+type TokenPurpose = 'start' | 'approval' | 'reconcile' | 'resume';
 
 function token(key: string, caseId: string, draftId: string, purpose: TokenPurpose) {
   return createHmac('sha256', key).update(`desk:${purpose}:${caseId}:${draftId}`).digest('base64url');
@@ -62,7 +62,9 @@ export async function requestDraft(caseId: string, key: string) {
   const { draftId, source } = draft;
   try {
     const run = await start(releaseDraft, [{ caseId, draftId, source, locale: 'ru', glossary: RETURN_GLOSSARY,
-      approvalToken: token(key, caseId, draftId, 'approval'), reconciliationBase: token(key, caseId, draftId, 'reconcile'),
+      approvalToken: token(key, caseId, draftId, 'approval'),
+      reconciliationBase: token(key, caseId, draftId, 'reconcile'),
+      resumeBase: token(key, caseId, draftId, 'resume'),
     }], { hook: { token: token(key, caseId, draftId, 'start'), minRetention: '1d' } });
     return json({ runId: run.runId, draftId, status: 'pending' }, 201);
   } catch (error) {
@@ -73,25 +75,27 @@ export async function requestDraft(caseId: string, key: string) {
 
 type ReviewAction =
   | { kind: 'approval'; draftId: string; simulateLostResponse: boolean }
-  | { kind: 'reconcile'; draftId: string; round: number };
+  | { kind: 'reconcile' | 'resume'; draftId: string; round: number };
 
 export async function resumeReview(caseId: string, key: string, action: ReviewAction) {
   const binding = await currentRun(caseId, key);
   if (!binding || binding.draftId !== action.draftId) return json({ error: 'draft_not_current' }, 404);
   const base = token(key, caseId, binding.draftId, action.kind);
-  const hookToken = action.kind === 'approval' ? base : reconciliationToken(base, action.round);
+  const hookToken = action.kind === 'approval' ? base : roundToken(base, action.round);
   const hook = await resolveHook(hookToken);
   if (!hook || hook.runId !== binding.run.runId) return json(await summarize(binding));
   try {
     if (action.kind === 'approval') {
       await approvalHook.resume(hookToken, { draftId: binding.draftId, simulateLostResponse: action.simulateLostResponse });
     } else {
-      await reconciliationHook.resume(hookToken, { draftId: binding.draftId, round: action.round });
+      const actionHook = action.kind === 'resume' ? publishingResumeHook : reconciliationHook;
+      await actionHook.resume(hookToken, { draftId: binding.draftId, round: action.round });
     }
   } catch (error) {
     if (!HookNotFoundError.is(error)) throw error;
     return json(await summarize(binding));
   }
   return json({ runId: binding.run.runId, draftId: binding.draftId,
-    status: action.kind === 'approval' ? 'approval_received' : 'reconciliation_requested' }, 202);
+    status: action.kind === 'approval' ? 'approval_received' :
+      action.kind === 'resume' ? 'resume_requested' : 'reconciliation_requested' }, 202);
 }

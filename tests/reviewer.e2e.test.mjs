@@ -208,6 +208,70 @@ test('reviewer desk through a real browser and disposable CMS', { timeout: 60_00
     await capture(page, 'mobile-published.png');
   });
 
+  await t.test('paused publishing survives reload and resumes the same approved draft on demand', async t => {
+    app.setFlag('off');
+    t.after(() => app.setFlag('on'));
+    const { page } = await setupPage(t, browser);
+    await page.goto(app.url);
+    await enter(page, app);
+    const draft = section(page, 'Russian draft');
+    const live = section(page, 'Live storefront');
+    const activity = section(page, 'Release activity');
+    const resume = button(page, 'Resume publishing');
+    const runs = '/api/runs/current';
+    const currentUrl = app.url + runs;
+    const pausedLookup = text(activity, 'Publishing paused · no write attempted');
+    const start = app.traffic.length;
+    await button(page, 'Generate Russian draft').click();
+    await visible(button(page, 'Approve Russian draft'));
+    const { runId, draftId } = await (await page.request.get(currentUrl)).json();
+    const approvedText = await copy(draft).innerText();
+    const seed = await copy(live).innerText();
+    await button(page, 'Approve Russian draft').click();
+    await visible(resume);
+    await visible(text(draft, 'Approved · publishing paused'));
+    await visible(pausedLookup);
+    assert.equal(await button(page, 'Approve Russian draft').count(), 0);
+    assert.equal(await button(page, 'Reconcile publication').count(), 0);
+    assert.equal(await button(page, 'Generate fresh draft').count(), 0);
+    assert.deepEqual(app.traffic.slice(start).map(entry => entry.name), ['lookup_receipt']);
+    assert.equal(await copy(live).innerText(), seed);
+    await capture(page, 'desktop-publishing-paused.png');
+
+    async function clickResume(round) {
+      const [response] = await Promise.all([
+        page.waitForResponse(response => new URL(response.url()).pathname === `${runs}/resume`),
+        resume.click(),
+      ]);
+      assert.equal(response.request().method(), 'POST');
+      assert.deepEqual(response.request().postDataJSON(), { draftId, round });
+      assert.equal(response.status(), 202);
+    }
+
+    await clickResume(1);
+    await visible(pausedLookup.nth(1));
+    await visible(resume);
+    app.setFlag('on');
+    await page.reload();
+    await visible(pausedLookup.nth(1));
+    await visible(resume);
+    await visible(text(draft, 'Approved · publishing paused'));
+    await visible(text(live, '0'));
+    assert.equal(await copy(live).innerText(), seed);
+    assert.deepEqual(app.traffic.slice(start).map(entry => entry.name), ['lookup_receipt', 'lookup_receipt']);
+
+    await clickResume(2);
+    await visible(text(draft, 'Published'));
+    await visible(text(live, '1'));
+    assert.equal(await copy(live).innerText(), approvedText);
+    const [{ payload }, , write] = app.traffic.slice(start);
+    assert.deepEqual(app.traffic.slice(start).map(entry => entry.name), ['lookup_receipt', 'lookup_receipt', 'publish_translation']);
+    assert.deepEqual(write.payload, payload);
+    assert.equal(write.payload.p_draft, draftId);
+    assert.equal(write.payload.p_russian, approvedText);
+    assert.equal((await (await page.request.get(currentUrl)).json()).runId, runId);
+  });
+
   await t.test('quiet streams rotate beyond three minutes and rebind across tabs', async t => {
     const { page, context } = await setupPage(t, browser);
     await page.addInitScript(exerciseStreamTransport);
