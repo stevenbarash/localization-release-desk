@@ -9,7 +9,8 @@ const delivery = 'Not quite your thing? You can return it within 14 days of deli
 
 test('the production handler reads the external starter policy and fails closed on outage', {timeout:60000}, async t => {
   const cms = await startCms(t);
-  const next = spawn(process.execPath, ['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port','0'], { env:{...process.env, CMS_URL:cms.origin, CMS_SERVER_KEY:cms.key}, stdio:['ignore','pipe','inherit'] });
+  const reviewerCode = crypto.randomUUID();
+  const next = spawn(process.execPath, ['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port','0'], { env:{...process.env, CMS_URL:cms.origin, CMS_SERVER_KEY:cms.key, DEMO_REVIEWER_CODE:reviewerCode, SESSION_SIGNING_SECRET:crypto.randomUUID()}, stdio:['ignore','pipe','inherit'] });
   const exited = once(next, 'exit');
   t.after(async () => { if (next.exitCode === null) next.kill(); await exited; });
   let url;
@@ -22,6 +23,40 @@ test('the production handler reads the external starter policy and fails closed 
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('cache-control'), 'no-store');
   assert.deepEqual(await res.json(), {revision:1, english:delivery});
+  await t.test('reviewers restore independent cases; edits apply only to the signed case', async () => {
+    const post = (path, body, cookie = '', origin = url) => fetch(url + path, {
+      method:'POST', headers:{'content-type':'application/json', cookie, origin}, body: JSON.stringify(body)
+    });
+    const read = (cookie, query = '') => fetch(url + '/api/case' + query, {headers:{cookie}});
+    const session = async () => {
+      const res = await post('/api/session', {code:reviewerCode});
+      assert.equal(res.status, 201);
+      const header = res.headers.get('set-cookie');
+      assert.match(header, /HttpOnly/i);
+      assert.match(header, /SameSite=Strict/i);
+      assert.match(header, /Max-Age=14400/i);
+      return { cookie:header.split(';')[0], id:(await res.json()).caseId };
+    };
+    assert.equal((await post('/api/session', {code:'incorrect'})).status, 401);
+    assert.equal((await read('')).status, 401);
+    const a = await session(), b = await session();
+    assert.notEqual(a.id, b.id);
+    const original = await (await read(a.cookie)).json();
+    assert.equal(original.id, a.id);
+    assert.equal(original.source.revision, 1);
+    assert.deepEqual(await (await read(a.cookie)).json(), original);
+    assert.equal((await post('/api/source', {}, a.cookie, 'https://other.invalid')).status, 403);
+    assert.equal((await post('/api/source', {caseId:a.id}, b.cookie)).status, 200);
+    const other = await read(b.cookie, '?caseId=' + a.id);
+    assert.match(other.headers.get('cache-control'), /no-store/);
+    const edited = await other.json();
+    assert.equal(edited.id, b.id);
+    assert.equal(edited.source.anchor, 'purchase');
+    assert.equal(edited.live.revision, 1);
+    assert.equal(edited.publicationCount, 0);
+    assert.deepEqual(await (await read(a.cookie)).json(), original);
+    assert.equal((await post('/api/source', {}, b.cookie)).status, 409);
+  });
   cms.stopRest();
   const unavailable = await fetch(url + '/api/policy');
   assert.equal(unavailable.status, 503);
