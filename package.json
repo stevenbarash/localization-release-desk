@@ -15,7 +15,9 @@
     "test:generation": "node --test tests/generation.test.mjs",
     "test:workflow": "node --test tests/workflow.test.mjs",
     "test:e2e": "node --test tests/reviewer.e2e.test.mjs",
-    "eval:test": "node --test eval/evaluation.test.js",
+    "eval:test": "node --test eval/evaluation.test.js eval/compare.test.mjs",
+    "eval:compare": "node eval/compare.mjs",
+    "eval:jev": "node eval/compare.mjs --jev",
     "eval:live": "node eval/live.mjs"
   },
   "dependencies": {
@@ -30,6 +32,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@typesafe-ai/sdk": "0.7.0",
     "@types/node": "24.19.4",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",

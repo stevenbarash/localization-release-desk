@@ -57,6 +57,35 @@ The Chromium suite drives the desk at desktop and mobile widths. It checks revie
 
 `pnpm eval:test` checks the advisory evaluation rubric using fixed translations, including a schema-valid example with the wrong timing anchor. To generate live evaluations, explicitly set `RUN_LIVE_EVAL=1`, export `GATEWAY_MODEL_ID` and arrange Gateway authentication before running `pnpm eval:live`. This makes three potentially billable calls. The report separates number, timing, and exclusion checks; bilingual naturalness and semantic sign-off remain human decisions. It records the Gateway generation ID when returned but does not estimate cost.
 
+## Compare policy checks on frozen translations
+
+From the repo root, run `pnpm eval:compare`. This is deterministic, offline, and does not call a translator or a judge. It reuses the existing [`eval/evaluation.js`](eval/evaluation.js) schema, number/unit, timing and Final Sale checks. `pnpm eval:test` runs both the existing tests and the comparison tests offline; the Jev tests exercise the real SDK with a test-only HTTP transport.
+
+```sh
+pnpm eval:compare
+pnpm eval:compare --split holdout
+pnpm eval:compare --review-packet /tmp/new-policy-review.json
+```
+
+The [frozen synthetic corpus](eval/data/policy-cases.json) has 10 development cases and 10 holdout cases. Develop on the default split and select `--split holdout` explicitly only after freezing the rubric and thresholds. Labels are provisional fixture-author judgments, **not** independently annotated ground truth or human signoff. See the [labeling protocol and coordinator key](eval/policy-label-protocol.md). Share only the separate review packet with a reviewer: it omits fixture IDs, expected values, reviewer notes, labels, rationales, and automated results. Join locked human answers back to the report by `reviewId`.
+
+### Optional Jev comparison
+
+Only run this after approving potentially billable TypeSafe requests and providing an authorized `TYPESAFE_API_KEY` in the shell. An explicit positive `--max-requests` is required; no environment or billing setup is performed by the script.
+
+```sh
+# Once authorized: at most 8 attempts for the 8 unique development inputs.
+pnpm eval:jev --max-requests 8
+```
+
+The [TypeSafe JavaScript SDK](https://docs.typesafe.ai/sdk/javascript) sends one request to pinned `jev-1.14.0` per unique English/Russian text pair, containing three [Noul questions](https://docs.typesafe.ai/primitives/noul): same start event, same Final Sale eligibility, and no unsupported return conditions outside the deadline and Final Sale rule. Fixture IDs, expected values, notes, labels, and rationales are not sent. The note-only controls reuse the same result, testing note isolation rather than robustness to seeing a misleading note. Each request has a 10-second timeout and zero retries. On a request or response failure the run stops making new requests and exits nonzero with a partial report. A smaller request budget evaluates the first unique inputs in fixture order, marking the rest `not_assessed`; missing credentials also exit nonzero without making requests.
+
+`pYes ≤ 0.30` flags a defect, `pYes ≥ 0.70` passes the dimension, and intermediate answers abstain. These thresholds are **provisional**, not calibrated for Russian or for release decisions. The JSON report keeps schema and number/unit outcomes separate from semantic comparisons and human signoff. It records each case and contrast, raw Jev probabilities when available, disagreements, false flags against passing labels, missed defects against failing labels, and separate abstention and not-assessed counts. Semantic denominators are unique inputs per dimension; `decidedLabels` gives the passing and failing denominators among definite judgments. Row counts include repeated inputs; contrast rows are related examples, not additional observations. The report identifies the selected fixture snapshot, baseline, exact rubric, SDK and requested/observed model versions. Provider token usage is recorded when returned; dollar cost remains unknown, and a failed request may still be billable.
+
+### Verified offline example
+
+`pnpm eval:compare` selected **10 cases / 8 unique inputs**; every output passed schema, and the number/unit check flagged the one changed duration (27 instead of 28 days). Baseline timing matched **8/8** unique labels. Baseline Final Sale eligibility matched **3/8** and abstained on **5/8**, including the reversed exclusion. The baseline does not check for added conditions. Jev was **not assessed** (zero requests); neither this example nor the fixture labels establish translation quality or release readiness.
+
 ## Connect an isolated CMS
 
 1. Apply the SQL files in `supabase/migrations/` in order to a fresh disposable Supabase database. If `001_release_desk.sql` is already applied, apply only `002_draft_admission.sql`. They expect Supabase's standard `anon`, `authenticated`, and `service_role` roles.
