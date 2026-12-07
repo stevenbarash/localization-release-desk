@@ -34,10 +34,11 @@ export function beginSession(caseId: string, key: string) {
   response.cookies.set(cookie, value + '.' + sign(value, key), { path:'/', httpOnly:true, sameSite:'strict', secure:hosted, maxAge:lifetime });
   return response;
 }
-export async function withCase(req: NextRequest, operation: (caseId: string) => Promise<Response>) {
+export async function withCase(req: NextRequest, operation: (caseId: string, key: string) => Promise<Response>,
+  unavailable = 'cms_unavailable') {
   const key = signingKey();
   if (!key) return json({ error:'session_unavailable' }, 503);
   const parts = req.cookies.get(cookie)?.value.split('.');
   if (!parts || parts.length !== 3 || !equal(sign(parts[0] + '.' + parts[1], key), parts[2]) || !(Number(parts[1]) > Date.now()/1000)) return json({ error:'session_required' }, 401);
-  try { return await operation(parts[0]); } catch { return json({ error:'cms_unavailable' }, 503); }
+  try { return await operation(parts[0], key); } catch { return json({ error: unavailable }, 503); }
 }

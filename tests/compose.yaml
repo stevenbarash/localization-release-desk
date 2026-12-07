@@ -9,6 +9,7 @@ services:
     volumes:
       - ./roles.sql:/docker-entrypoint-initdb.d/00_roles.sql:ro
       - ../supabase/migrations/001_release_desk.sql:/docker-entrypoint-initdb.d/01_desk.sql:ro
+      - ../supabase/migrations/002_draft_admission.sql:/docker-entrypoint-initdb.d/02_drafts.sql:ro
     healthcheck:
       test: [CMD, pg_isready, -h, 127.0.0.1, -d, release_desk_test, -U, postgres]
       interval: 1s

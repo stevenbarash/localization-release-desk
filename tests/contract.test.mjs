@@ -10,7 +10,7 @@ const delivery = 'Not quite your thing? You can return it within 14 days of deli
 test('the production handler reads the external starter policy and fails closed on outage', {timeout:60000}, async t => {
   const cms = await startCms(t);
   const reviewerCode = crypto.randomUUID();
-  const next = spawn(process.execPath, ['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port','0'], { env:{...process.env, CMS_URL:cms.origin, CMS_SERVER_KEY:cms.key, DEMO_REVIEWER_CODE:reviewerCode, SESSION_SIGNING_SECRET:crypto.randomUUID()}, stdio:['ignore','pipe','inherit'] });
+  const next = spawn(process.execPath, ['node_modules/next/dist/bin/next','start','--hostname','127.0.0.1','--port','0'], { env:{PATH:process.env.PATH, __NEXT_PROCESSED_ENV:'1', NEXT_TELEMETRY_DISABLED:'1', CMS_URL:cms.origin, CMS_SERVER_KEY:cms.key, DEMO_REVIEWER_CODE:reviewerCode, SESSION_SIGNING_SECRET:crypto.randomUUID()}, stdio:['ignore','pipe','inherit'] });
   const exited = once(next, 'exit');
   t.after(async () => { if (next.exitCode === null) next.kill(); await exited; });
   let url;
@@ -152,7 +152,8 @@ test('CMS publication contract over HTTP', async t => {
     const args = payload(id, 1);
     for (const jwt of ['', token('authenticated')]) {
       for (const [name, body] of Object.entries({read_policy:{}, create_case:{}, read_case:{p_case:id},
-        edit_source:{p_case:id,p_revision:1,p_anchor:'purchase'}, lookup_receipt:args, publish_translation:args})) {
+        edit_source:{p_case:id,p_revision:1,p_anchor:'purchase'}, lookup_receipt:args, publish_translation:args,
+        current_draft:{p_case:id}, reserve_draft:{p_case:id,p_previous:null}})) {
         const res = await request(name, body, jwt);
         assert.ok([401,403,404].includes(res.status), `${name}: ${res.status}`);
       }
