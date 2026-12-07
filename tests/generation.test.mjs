@@ -11,7 +11,8 @@ import { APICallError, LoadAPIKeyError, NoObjectGeneratedError, NoOutputGenerate
 import { classifyGenerationFailure, generateTranslation } from '../lib/translation.ts';
 
 const privateDetail = 'not-for-the-reviewer';
-const source = { revision: 1, english: 'Return within 14 days of delivery.', anchor: 'delivery', days: 14, exclusion: 'Final Sale' };
+const source = { revision: 1, english: 'Return within 14 days of delivery. Final Sale items are excluded.',
+  anchor: 'delivery', days: 14, exclusion: 'Final Sale' };
 
 function apiError(statusCode, code) {
   return new APICallError({
@@ -121,6 +122,7 @@ test('a reasoning-only response at the token limit leaves no draft and logs only
   assert.equal(fetch.mock.callCount(), 1);
   assert.deepEqual(info.mock.calls.map(({ arguments: args }) => args), [['Draft generation response', {
     modelId: 'stealth/tinsel-alpha',
+    maxOutputTokens: 8192,
     finishReason: 'length',
     inputTokens: 240,
     outputTokens: 768,
@@ -130,7 +132,7 @@ test('a reasoning-only response at the token limit leaves no draft and logs only
 });
 
 test('truncated JSON and malformed completed output stay distinct', async t => {
-  setEnv(t, 'GATEWAY_MODEL_ID', 'stealth/tinsel-alpha');
+  setEnv(t, 'GATEWAY_MODEL_ID', 'openai/gpt-5');
   setEnv(t, 'AI_GATEWAY_API_KEY', 'offline-sdk-test-key');
   t.mock.method(console, 'info', () => {});
   const fetch = t.mock.method(globalThis, 'fetch', () => {
@@ -157,7 +159,7 @@ test('truncated JSON and malformed completed output stay distinct', async t => {
 });
 
 test('unexpected provider finish reasons and counts do not enter diagnostics', async t => {
-  setEnv(t, 'GATEWAY_MODEL_ID', 'stealth/tinsel-alpha');
+  setEnv(t, 'GATEWAY_MODEL_ID', 'openai/gpt-5');
   setEnv(t, 'AI_GATEWAY_API_KEY', 'offline-sdk-test-key');
   const info = t.mock.method(console, 'info', () => {});
   t.mock.method(globalThis, 'fetch', () => Response.json({
@@ -170,7 +172,8 @@ test('unexpected provider finish reasons and counts do not enter diagnostics', a
   }));
   await assert.rejects(generateTranslation(source), NoOutputGeneratedError.isInstance);
   assert.deepEqual(info.mock.calls.map(({ arguments: args }) => args), [['Draft generation response', {
-    modelId: 'stealth/tinsel-alpha',
+    modelId: 'openai/gpt-5',
+    maxOutputTokens: 768,
     finishReason: 'unknown',
     inputTokens: null,
     outputTokens: null,
@@ -178,3 +181,41 @@ test('unexpected provider finish reasons and counts do not enter diagnostics', a
     textTokens: 0,
   }]]);
 });
+
+const validCopy = {
+  russian: 'Верните товар в течение 14 дней с момента доставки. Товары Final Sale возврату не подлежат.',
+  reviewerNote: 'The 14-day window starts at delivery. Final Sale items cannot be returned.',
+};
+for (const [modelId, cap, reasoning] of [['stealth/tinsel-alpha', 8192, 1000], ['openai/gpt-5', 768, 200]]) {
+  test(`${modelId} returns a schema-validated draft in one call with its bounded output budget`, async t => {
+    setEnv(t, 'GATEWAY_MODEL_ID', modelId);
+    setEnv(t, 'AI_GATEWAY_API_KEY', 'offline-sdk-test-key');
+    t.mock.method(console, 'info', () => {});
+    const fetch = t.mock.method(globalThis, 'fetch', (_input, init) => {
+      const { maxOutputTokens } = JSON.parse(init.body);
+      const text = 120;
+      if (maxOutputTokens < reasoning + text) return Response.json({
+        content: [],
+        finishReason: { unified: 'length' },
+        usage: { inputTokens: { total: 357 }, outputTokens: { total: 0, reasoning: 0, text: 0 } },
+      });
+      return Response.json({
+        content: [{ type: 'reasoning', text: privateDetail }, { type: 'text', text: JSON.stringify(validCopy) }],
+        finishReason: { unified: 'stop' },
+        usage: { inputTokens: { total: 357 }, outputTokens: { total: reasoning + text, reasoning, text } },
+        providerMetadata: { gateway: { generationId: 'gen_test' } },
+      });
+    });
+    const { durationMs, ...draft } = await generateTranslation(source);
+    assert.deepEqual(draft, { ...validCopy, modelId, generationId: 'gen_test' });
+    assert.ok(durationMs >= 0);
+    assert.equal(fetch.mock.callCount(), 1);
+    const request = JSON.parse(fetch.mock.calls[0].arguments[1].body);
+    assert.equal(request.maxOutputTokens, cap);
+    assert.equal(request.responseFormat.type, 'json');
+    const { properties, required } = request.responseFormat.schema;
+    assert.deepEqual(required, ['russian', 'reviewerNote']);
+    assert.equal(properties.russian.maxLength, 1200);
+    assert.equal(properties.reviewerNote.maxLength, 360);
+  });
+}
