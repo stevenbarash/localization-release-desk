@@ -1,0 +1,29 @@
+{
+  "name": "localization-release-desk",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "check": "next typegen && tsc --noEmit",
+    "test:contract": "node --test tests/contract.test.mjs"
+  },
+  "dependencies": {
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "workflow": "5.9.0",
+    "server-only": "0.0.1"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3",
+    "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0"
+  }
+}

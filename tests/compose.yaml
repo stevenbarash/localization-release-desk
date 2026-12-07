@@ -1,0 +1,31 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: release_desk_test
+      POSTGRES_PASSWORD: ${TEST_DB_PASSWORD:?}
+    tmpfs:
+      - /var/lib/postgresql/data
+    volumes:
+      - ./roles.sql:/docker-entrypoint-initdb.d/00_roles.sql:ro
+      - ../supabase/migrations/001_release_desk.sql:/docker-entrypoint-initdb.d/01_desk.sql:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -d, release_desk_test, -U, postgres]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+  rest:
+    image: postgrest/postgrest:v13.0.7
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${TEST_DB_PASSWORD:?}@db:5432/release_desk_test
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${TEST_JWT_SECRET:?}
+  gateway:
+    image: caddy:2-alpine
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - '127.0.0.1::8080'
