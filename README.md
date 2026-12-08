@@ -69,6 +69,8 @@ pnpm eval:compare --review-packet /tmp/new-policy-review.json
 
 The [frozen synthetic corpus](eval/data/policy-cases.json) has 10 development cases and 10 holdout cases. Develop on the default split and select `--split holdout` explicitly only after freezing the rubric and thresholds. Labels are provisional fixture-author judgments, **not** independently annotated ground truth or human signoff. See the [labeling protocol and coordinator key](eval/policy-label-protocol.md). Share only the separate review packet with a reviewer: it omits fixture IDs, expected values, reviewer notes, labels, rationales, and automated results. Join locked human answers back to the report by `reviewId`.
 
+For the staged development experiment, coordinators should follow the [experiment protocol](eval/experiment-protocol.md) and give reviewers only a standalone copy of the [blank worksheet](eval/review/development-blind.md). Lock the human key before comparing with Jev.
+
 ### Optional Jev comparison
 
 Only run this after approving potentially billable TypeSafe requests and providing an authorized `TYPESAFE_API_KEY` in the shell. An explicit positive `--max-requests` is required; no environment or billing setup is performed by the script.
